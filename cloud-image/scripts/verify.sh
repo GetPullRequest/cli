@@ -31,7 +31,7 @@ for adapter in claude-agent-acp codex-acp; do
   fi
 done
 
-for bin in gpr claude codex cursor-agent gemini qwen opencode copilot git node \
+for bin in gpr agy claude codex cursor-agent gemini qwen opencode copilot git node \
   gh tmux python3 go cargo rustc java mvn bun uv pnpm yarn docker; do
   check "$bin"
 done

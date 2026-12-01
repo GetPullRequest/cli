@@ -34,6 +34,9 @@ vendor_install() {
 if [ "${INSTALL_CURSOR}" = "1" ]; then
   vendor_install cursor https://cursor.com/install cursor-agent
 fi
+if [ "${INSTALL_AGY}" = "1" ]; then
+  vendor_install agy https://antigravity.google/cli/install.sh agy
+fi
 if [ "${INSTALL_KIRO}" = "1" ]; then
   vendor_install kiro https://cli.kiro.dev/install kiro-cli \
     || echo "warning: kiro-cli was not installed" >&2
