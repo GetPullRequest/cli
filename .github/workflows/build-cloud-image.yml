@@ -48,6 +48,9 @@ env:
   IMAGE_DIR: cloud-image
   IMAGE_NAME: gpr-daemon
   IMAGE_MAJOR_MINOR: '1.0'
+  # Build VM sizes, tried in order. The build VM is deleted afterwards, and any
+  # of these can boot the image.
+  BUILD_VM_SIZES: 'Standard_D4s_v5 Standard_D4s_v4 Standard_D4as_v5 Standard_D4ds_v5 Standard_D4as_v4'
 
 jobs:
   build:
@@ -109,14 +112,33 @@ jobs:
             echo "::error::Set AZURE_GALLERY_NAME and AZURE_RESOURCE_GROUP on the cloud-image environment"
             exit 1
           fi
-          packer build -color=false \
-            -var "subscription_id=${SUBSCRIPTION_ID}" \
-            -var "resource_group=${RESOURCE_GROUP}" \
-            -var "gallery_name=${GALLERY_NAME}" \
-            -var "image_name=${IMAGE_NAME}" \
-            -var "image_version=${IMAGE_VERSION}" \
-            -var "gpr_version=${GPR_VERSION}" \
-            .
+          # Azure often has no capacity for one size in a region. Try the
+          # next size only when Azure says the size has no capacity or quota.
+          for size in ${BUILD_VM_SIZES}; do
+            echo "::group::packer build on ${size}"
+            set +e
+            packer build -color=false \
+              -var "subscription_id=${SUBSCRIPTION_ID}" \
+              -var "resource_group=${RESOURCE_GROUP}" \
+              -var "gallery_name=${GALLERY_NAME}" \
+              -var "image_name=${IMAGE_NAME}" \
+              -var "image_version=${IMAGE_VERSION}" \
+              -var "gpr_version=${GPR_VERSION}" \
+              -var "build_vm_size=${size}" \
+              . 2>&1 | tee packer.log
+            status=${PIPESTATUS[0]}
+            set -e
+            echo "::endgroup::"
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if ! grep -Eq "SkuNotAvailable|QuotaExceeded|OperationNotAllowed" packer.log; then
+              exit "$status"
+            fi
+            echo "::warning::${size} has no capacity or quota right now; trying the next size"
+          done
+          echo "::error::None of these sizes had capacity: ${BUILD_VM_SIZES}"
+          exit 1
 
       - name: Summary
         env:
