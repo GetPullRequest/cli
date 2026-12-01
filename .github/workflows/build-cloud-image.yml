@@ -48,6 +48,9 @@ env:
   IMAGE_DIR: cloud-image
   IMAGE_NAME: gpr-daemon
   IMAGE_MAJOR_MINOR: '1.0'
+  # Gallery versions kept after a build: the new one plus a few to roll back
+  # to. VMs already created do not depend on their version.
+  KEEP_VERSIONS: '3'
   # Build VM sizes, tried in order. The build VM is deleted afterwards, and any
   # of these can boot the image.
   BUILD_VM_SIZES: 'Standard_D4s_v5 Standard_D4s_v4 Standard_D4as_v5 Standard_D4ds_v5 Standard_D4as_v4'
@@ -139,6 +142,31 @@ jobs:
           done
           echo "::error::None of these sizes had capacity: ${BUILD_VM_SIZES}"
           exit 1
+
+      - name: Prune old image versions
+        env:
+          GALLERY_NAME: ${{ secrets.AZURE_GALLERY_NAME }}
+          RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+        run: |
+          mapfile -t versions < <(az sig image-version list \
+            --resource-group "$RESOURCE_GROUP" \
+            --gallery-name "$GALLERY_NAME" \
+            --gallery-image-definition "$IMAGE_NAME" \
+            --query '[].name' -o tsv | sort -V)
+          drop=$(( ${#versions[@]} - KEEP_VERSIONS ))
+          if [ "$drop" -le 0 ]; then
+            echo "Keeping all ${#versions[@]} versions"
+            exit 0
+          fi
+          for version in "${versions[@]:0:$drop}"; do
+            echo "Deleting image version ${version}"
+            az sig image-version delete \
+              --resource-group "$RESOURCE_GROUP" \
+              --gallery-name "$GALLERY_NAME" \
+              --gallery-image-definition "$IMAGE_NAME" \
+              --gallery-image-version "$version" \
+              || echo "::warning::Could not delete image version ${version}"
+          done
 
       - name: Summary
         env:
