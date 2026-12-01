@@ -1,0 +1,130 @@
+name: Build cloud image
+
+# Runs in the public GetPullRequest/cli repo, where Actions minutes are free.
+# The source of truth is TrataHQ/toga apps/gpr/infra/azure/image/; toga's
+# sync-gpr-cloud-image workflow copies it here as cloud-image/ and this file as
+# .github/workflows/build-cloud-image.yml. Edit it there, not here.
+#
+# Bakes the GPR cloud VM image (Ubuntu 24.04 + gpr + ACP adapters + agent CLIs
+# + language runtimes) with Packer and publishes it to the Azure Compute
+# Gallery. It runs on every gpr release, when cloud-image/ changes, or by hand.
+#
+# The backend's GPR_AZURE_GALLERY_IMAGE_ID is the image definition id, so new
+# VMs boot the newest version without a redeploy. A version is only published
+# after verify.sh passes; to roll back, mark a bad version excludeFromLatest.
+#
+# This repo is public, so its logs are too. Every Azure value is a secret, so
+# the logs mask it. Sign-in is OIDC through the gpr-image-builder app made by
+# toga apps/gpr/infra/azure/image_builder.tf, trusted only for the
+# "cloud-image" environment of this repo. Environment secrets (values from
+# `terraform -chdir=apps/gpr/infra/azure output -raw github_actions_setup`):
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID,
+#   AZURE_GALLERY_NAME, AZURE_RESOURCE_GROUP
+
+on:
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths:
+      - 'cloud-image/**'
+      - '.github/workflows/build-cloud-image.yml'
+  workflow_dispatch:
+    inputs:
+      image_version:
+        description: 'Gallery image version (e.g. 1.0.7). Empty uses 1.0.<run number>.'
+        required: false
+        default: ''
+      gpr_version:
+        description: 'gpr release to bake in'
+        required: false
+        default: 'latest'
+
+concurrency:
+  group: build-cloud-image
+  cancel-in-progress: false
+
+env:
+  IMAGE_DIR: cloud-image
+  IMAGE_NAME: gpr-daemon
+  IMAGE_MAJOR_MINOR: '1.0'
+
+jobs:
+  build:
+    name: Packer build + publish to gallery
+    runs-on: ubuntu-latest
+    environment: cloud-image
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            cloud-image
+          sparse-checkout-cone-mode: true
+
+      - name: Resolve image version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.image_version }}
+        run: |
+          version="${INPUT_VERSION:-${IMAGE_MAJOR_MINOR}.${GITHUB_RUN_NUMBER}}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::image_version must look like 1.0.7, got '$version'"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "::notice::Image version ${version}"
+
+      - name: Azure login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set up Packer
+        uses: hashicorp/setup-packer@main
+        with:
+          version: '1.11.2'
+
+      - name: Packer init
+        working-directory: ${{ env.IMAGE_DIR }}
+        run: packer init .
+
+      - name: Packer build
+        working-directory: ${{ env.IMAGE_DIR }}
+        env:
+          SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          GALLERY_NAME: ${{ secrets.AZURE_GALLERY_NAME }}
+          RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+          IMAGE_VERSION: ${{ steps.meta.outputs.version }}
+          GPR_VERSION: ${{ inputs.gpr_version || 'latest' }}
+        run: |
+          if [ -z "$GALLERY_NAME" ] || [ -z "$RESOURCE_GROUP" ]; then
+            echo "::error::Set AZURE_GALLERY_NAME and AZURE_RESOURCE_GROUP on the cloud-image environment"
+            exit 1
+          fi
+          packer build -color=false \
+            -var "subscription_id=${SUBSCRIPTION_ID}" \
+            -var "resource_group=${RESOURCE_GROUP}" \
+            -var "gallery_name=${GALLERY_NAME}" \
+            -var "image_name=${IMAGE_NAME}" \
+            -var "image_version=${IMAGE_VERSION}" \
+            -var "gpr_version=${GPR_VERSION}" \
+            .
+
+      - name: Summary
+        env:
+          IMAGE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          {
+            echo "### gpr cloud image ${IMAGE_VERSION}"
+            echo
+            echo "Published as the newest version of ${IMAGE_NAME}. New cloud computers"
+            echo "boot it when GPR_AZURE_GALLERY_IMAGE_ID is the image definition id."
+          } >> "$GITHUB_STEP_SUMMARY"
